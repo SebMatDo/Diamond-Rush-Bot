@@ -50,13 +50,14 @@ The project is built on a modular architecture with clear separation of concerns
 Diamond-Rush-Bot/
 ├── diamond_rush_vision.py    # Computer vision & object detection
 ├── game_state.py              # Game state representation & logic
-├── smart_agent.py             # AI decision making & simulation
-├── a_star.py                  # A* pathfinding algorithm
+├── smart_agent.py             # AI decision making (delegates to StateSolver; keeps legacy DFS)
+├── state_solver.py            # Compact A* state solver with macro-steps & exact game rules
+├── a_star.py                  # A* pathfinding algorithm (legacy)
 ├── keyboard_simulator.py       # Input automation
 ├── cell.py                     # Grid cell data structure
 ├── game_action.py              # Action representation
-├── rock_simulation.py          # Physics simulation
-└── main.py                     # Entry point
+├── rock_simulation.py          # Physics simulation (legacy helper)
+└── main.py                     # Entry point (--show-image flag & probe_button re-scan)
 ```
 
 ### Key Components
@@ -193,16 +194,12 @@ This video demonstrates the complete flow of the bot:
   - Walkability (respecting fall zones and obstacles)
   - Objective priorities (get gems → find ladder)
 
-### 4. Decision Making
-- **SmartAgent** simulates game progression
-- Evaluates actions in priority order:
-  1. Reach open ladder (win condition)
-  2. Collect diamonds
-  3. Obtain keys
-  4. Open doors
-  5. Push rocks (puzzle mechanics)
-  6. Traverse spike areas (high risk)
-- Uses greedy approach with backtracking for blocked paths
+### 4. Decision Making (`StateSolver` vs. Legacy Prototype)
+- **Legacy prototype (`simulate_legacy_dfs`):** originally built in limited time using DFS + weighted BFS with action priorities. It reliably solved levels without rocks, but rock simulation had bugs and `copy.deepcopy` of full 15×10 `Cell` grids caused heavy combinatorial explosion.
+- **Current solver (`state_solver.py`):** keeps the same high-level idea (game states + macro-actions + prioritizing safe objectives before pushing rocks or triggering spikes), improved in three ways:
+  1. **Lower RAM and CPU overhead:** separates the static map from a compact, immutable, hashable state tuple of `frozenset` coordinates `(player_pos, keys_held, rocks, filled_falls, diamonds, keys, doors, spikes, spikes_up)` instead of cloning 150 `Cell` objects per step.
+  2. **Explores far more combinations without repeating:** `best_g` (`O(1)` lookup) prevents revisiting worse states, `_safe_free_collect` collapses redundant permutations for safe nearby diamonds/keys, and a two-queue Weighted A\* (`pq_fast` + `pq_phase`) orders exploration.
+  3. **Exact game rules modeled:** pushing rocks any number of tiles (including into corners), pushing rocks onto diamonds without collecting them (the player collects them when stepping on that tile), pushing rocks onto untriggered spikes (never `spike-up`), filling `fall` holes, single-key carry limit (`keys_held` ∈ `{0, 1}`), and targeted `probe_button` re-scans when multiple metal doors exist.
 
 ### 5. Execution
 - Converts planned path into keyboard commands (↑ ↓ ← →)
@@ -238,6 +235,7 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## ⚡ Status
 
-**Proof of Concept** - This is an experimental project. While functional, it has known limitations in computer vision and AI decision-making. Use for educational and experimental purposes.
+**Proof of Concept (improved with `StateSolver`)** — The original legacy DFS prototype was built quickly and left rock simulation incomplete. The current compact A\* `StateSolver` keeps the same high-level design while making state simulation much faster and able to explore far more combinations.
 
-**Rock simulation is bugged**
+- **Verified through Level 17** of the game (including multi-step rock pushes, single-key multi-door levels, spikes, and button/metal-door puzzles such as Levels 4, 6, 10, 11, and 17).
+- **Known limitation after Level 17:** begins failing on later levels where multiple buttons and metal doors share identical sprites, making it visually ambiguous which button opens which door from a screenshot.
