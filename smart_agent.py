@@ -5,6 +5,7 @@ from cell import Cell
 from rock_simulation import RockSimulation
 from game_state import GameState
 from game_action import GameAction
+from state_solver import StateSolver
 from collections import deque
 
 class SmartAgent:
@@ -23,7 +24,39 @@ class SmartAgent:
             self.game_state = game_state
         
 
-    def simulate(self):
+    def _state_signature(self, state: GameState):
+        # Firma compacta para podar estados ya explorados (evita loops y explosion combinatoria)
+        grid_sig = tuple(
+            tuple(cell.cell_type if cell is not None else None for cell in row)
+            for row in state.grid
+        )
+        return (tuple(state.player_pos), state.player_has_key, grid_sig)
+
+    def _replace_with_terrain(self, grid, coords):
+        r, c = coords
+        new_terrain = Cell(coordinates=coords, cell_type="terrain")
+        neighbors = []
+        for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < len(grid) and 0 <= nc < len(grid[0]):
+                neighbors.append(grid[nr][nc])
+        new_terrain.set_neighbors(neighbors)
+        grid[r][c] = new_terrain
+
+    def simulate(self, max_steps: int = 2000, button_door_map: dict | None = None):
+        # Usa el solver compacto A* (state_solver.py) con macro-pasos y estados
+        # inmutables hashables. No poda rocas en esquinas.
+        if self.game_state is None:
+            print("No se pudo encontrar la posicion del jugador en el grid inicial")
+            return None
+        solver = StateSolver(
+            self.game_state.grid,
+            self.game_state.player_pos,
+            button_door_map=button_door_map,
+        )
+        return solver.solve()
+
+    def simulate_legacy_dfs(self, max_steps: int = 2000):
         # Esta funcion se encarga de simular el juego con un loop
         # Se devuelve el estado del juego al lograr la meta
         # En cada paso se guarda la accion tomaada por cada estado de juego
@@ -33,258 +66,129 @@ class SmartAgent:
         if self.game_state is None:
             print("No se pudo encontrar la posicion del jugador en el grid inicial")
             return None
-        state_stack : deque = []
+        state_stack : deque = deque()
+        visited_states = set()
         simulated_game_state : GameState = self.game_state
+        visited_states.add(self._state_signature(simulated_game_state))
         simulated_action : GameAction = simulated_game_state.get_next_action()
-        while True:
+        steps = 0
+        while steps < max_steps:
+            steps += 1
             match simulated_action.action:
                 case "get_diamond":
-                    # Mover pj al diamante, quitar diamante de la grilla.
-                    # Solo si no pasó por spikes
                     next_state : GameState = simulated_game_state.clone()
-                    
                     next_state.game_state += 1
-                    # TODO Puede que haga falta crear un estado de personaje in spike.. o manejar el player pos, sin ponerlo como cell.
-                    
-                    # Se borra el diamante y se cambia a terrain
-                    new_terrain = Cell(
-                        coordinates=simulated_action.coordinates, 
-                        cell_type="terrain"
-                    )
+                    self._replace_with_terrain(next_state.grid, simulated_action.coordinates)
 
-                    # Se colocan sus vecinos de nuevo manualmente
-                    r, c = simulated_action.coordinates
-                    neighbors = []
-                    for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                        nr, nc = r + dr, c + dc
-                        if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                            neighbors.append(next_state.grid[nr][nc])
-                    new_terrain.set_neighbors(neighbors)
-
-                    # Se coloca la nueva celda en la grilla
-                    next_state.grid[r][c] = new_terrain
-
-                    # Se borra el personaje y se cambia a terrain, debe hacerse solo si es la primera vez
                     pr, pc = simulated_game_state.player_pos
-                    if next_state.grid[pr][pc].cell_type == "player":
-                        player_replaced = Cell(
-                            coordinates=simulated_game_state.player_pos, 
-                            cell_type="terrain"
-                        )
+                    if next_state.grid[pr][pc] is not None and next_state.grid[pr][pc].cell_type == "player":
+                        self._replace_with_terrain(next_state.grid, simulated_game_state.player_pos)
 
-                        # Se colocan denuevo sus vecinos
-                        player_neighbors = []
-                        for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                            nr, nc = pr + dr, pc + dc
-                            if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                                player_neighbors.append(next_state.grid[nr][nc])
-                        player_replaced.set_neighbors(player_neighbors)
-
-                        # Se actualiza en la grilla
-                        next_state.grid[pr][pc] = player_replaced
-
-                    # Se actualiza player pos
                     next_state.player_pos = simulated_action.coordinates
+                    next_state.action_history.append(simulated_action)
+                    next_state.check_objects_in_grid()
 
-                    simulated_game_state = next_state
-                    
-                    # Añadir accion anterior
-                    simulated_game_state.action_history.append(simulated_action)
-                    # Actualizar lo que hay en exists
-                    simulated_game_state.check_objects_in_grid()
-
-                    state_stack.append(next_state)
-                    print("Llego a nuevo estado get diamond")
+                    sig = self._state_signature(next_state)
+                    if sig not in visited_states:
+                        visited_states.add(sig)
+                        state_stack.append(simulated_game_state)
+                        simulated_game_state = next_state
+                        print("Llego a nuevo estado get diamond")
                 case "get_key":
-                    # Mover pj al key, quitar key de la grilla.
                     next_state : GameState = simulated_game_state.clone()
-                    
                     next_state.game_state += 1
-                    next_state.player_has_key = True  # El jugador ahora tiene la llave
-                    # Se borra el key y se cambia a terrain
-                    new_terrain = Cell(
-                        coordinates=simulated_action.coordinates, 
-                        cell_type="terrain"
-                    )
+                    next_state.player_has_key = True
+                    self._replace_with_terrain(next_state.grid, simulated_action.coordinates)
 
-                    # Se colocan sus vecinos de nuevo manualmente
-                    r, c = simulated_action.coordinates
-                    neighbors = []
-                    for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                        nr, nc = r + dr, c + dc
-                        if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                            neighbors.append(next_state.grid[nr][nc])
-                    new_terrain.set_neighbors(neighbors)
-
-                    # Se coloca la nueva celda en la grilla
-                    next_state.grid[r][c] = new_terrain
-
-                    # Se borra el personaje y se cambia a terrain, debe hacerse solo si es la primera vez
                     pr, pc = simulated_game_state.player_pos
-                    if next_state.grid[pr][pc].cell_type == "player":
-                        player_replaced = Cell(
-                            coordinates=simulated_game_state.player_pos, 
-                            cell_type="terrain"
-                        )
+                    if next_state.grid[pr][pc] is not None and next_state.grid[pr][pc].cell_type == "player":
+                        self._replace_with_terrain(next_state.grid, simulated_game_state.player_pos)
 
-                        # Se colocan denuevo sus vecinos
-                        player_neighbors = []
-                        for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                            nr, nc = pr + dr, pc + dc
-                            if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                                player_neighbors.append(next_state.grid[nr][nc])
-                        player_replaced.set_neighbors(player_neighbors)
-
-                        # Se actualiza en la grilla
-                        next_state.grid[pr][pc] = player_replaced
-
-                    # Se actualiza player pos
                     next_state.player_pos = simulated_action.coordinates
+                    next_state.action_history.append(simulated_action)
+                    next_state.check_objects_in_grid()
 
-                    simulated_game_state = next_state
-                    
-                    # Añadir accion anterior
-                    simulated_game_state.action_history.append(simulated_action)
-                    # Actualizar lo que hay en exists
-                    simulated_game_state.check_objects_in_grid()
-
-                    state_stack.append(next_state)
-                    print("Llego a nuevo estado get key")
+                    sig = self._state_signature(next_state)
+                    if sig not in visited_states:
+                        visited_states.add(sig)
+                        state_stack.append(simulated_game_state)
+                        simulated_game_state = next_state
+                        print("Llego a nuevo estado get key")
                 case "open_door":
-                    # Mover pj al key, quitar key de la grilla.
                     next_state : GameState = simulated_game_state.clone()
-                    
                     next_state.game_state += 1
-                    next_state.player_has_key = False  # El jugador ahora no tiene la llave
-                    # Se borra el key y se cambia a terrain
-                    new_terrain = Cell(
-                        coordinates=simulated_action.coordinates, 
-                        cell_type="terrain"
-                    )
+                    next_state.player_has_key = False
+                    self._replace_with_terrain(next_state.grid, simulated_action.coordinates)
 
-                    # Se colocan sus vecinos de nuevo manualmente
-                    r, c = simulated_action.coordinates
-                    neighbors = []
-                    for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                        nr, nc = r + dr, c + dc
-                        if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                            neighbors.append(next_state.grid[nr][nc])
-                    new_terrain.set_neighbors(neighbors)
-
-                    # Se coloca la nueva celda en la grilla
-                    next_state.grid[r][c] = new_terrain
-
-                    # Se borra el personaje y se cambia a terrain, debe hacerse solo si es la primera vez
                     pr, pc = simulated_game_state.player_pos
-                    if next_state.grid[pr][pc].cell_type == "player":
-                        player_replaced = Cell(
-                            coordinates=simulated_game_state.player_pos, 
-                            cell_type="terrain"
-                        )
+                    if next_state.grid[pr][pc] is not None and next_state.grid[pr][pc].cell_type == "player":
+                        self._replace_with_terrain(next_state.grid, simulated_game_state.player_pos)
 
-                        # Se colocan denuevo sus vecinos
-                        player_neighbors = []
-                        for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                            nr, nc = pr + dr, pc + dc
-                            if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                                player_neighbors.append(next_state.grid[nr][nc])
-                        player_replaced.set_neighbors(player_neighbors)
-
-                        # Se actualiza en la grilla
-                        next_state.grid[pr][pc] = player_replaced
-
-                    # Se actualiza player pos
                     next_state.player_pos = simulated_action.coordinates
+                    next_state.action_history.append(simulated_action)
+                    next_state.check_objects_in_grid()
 
-                    simulated_game_state = next_state
-                    
-                    # Añadir accion anterior
-                    simulated_game_state.action_history.append(simulated_action)
-                    # Actualizar lo que hay en exists
-                    simulated_game_state.check_objects_in_grid()
-
-                    state_stack.append(next_state)
-                    print("Llego a nuevo estado open door")
-                case "push_rock":
-                    # Actualizar el estado del juego con la simulacion de la roca
+                    sig = self._state_signature(next_state)
+                    if sig not in visited_states:
+                        visited_states.add(sig)
+                        state_stack.append(simulated_game_state)
+                        simulated_game_state = next_state
+                        print("Llego a nuevo estado open door")
+                case "push_rock" | "push_rock_terrain":
                     rock_simulation : RockSimulation = simulated_action
                     next_state : GameState = simulated_game_state.clone()
                     next_state.game_state += 1
-                    # Actualizar la grilla con el estado de la roca
                     next_state.grid = rock_simulation.grid
 
-                    # Se borra el personaje y se cambia a terrain, debe hacerse solo si es la primera vez
-                    pr, pc = rock_simulation.player_pos
-                    if next_state.grid[pr][pc].cell_type == "player":
-                        player_replaced = Cell(
-                            coordinates=rock_simulation.player_pos, 
-                            cell_type="terrain"
-                        )
+                    pr, pc = simulated_game_state.player_pos
+                    if next_state.grid[pr][pc] is not None and next_state.grid[pr][pc].cell_type == "player":
+                        self._replace_with_terrain(next_state.grid, simulated_game_state.player_pos)
 
-                        # Se colocan denuevo sus vecinos
-                        player_neighbors = []
-                        for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
-                            nr, nc = pr + dr, pc + dc
-                            if 0 <= nr < len(next_state.grid) and 0 <= nc < len(next_state.grid[0]):
-                                player_neighbors.append(next_state.grid[nr][nc])
-                        player_replaced.set_neighbors(player_neighbors)
-
-                        # Se actualiza en la grilla
-                        next_state.grid[pr][pc] = player_replaced
-                    
                     next_state.player_pos = rock_simulation.player_pos
-                    # Actualizar el estado del juego
                     next_state.check_objects_in_grid()
-                    # Añadir acciones anteriores
-                    for ac in simulated_action.action_history:
+                    for ac in rock_simulation.action_history:
                         next_state.action_history.append(ac)
-                    # Guardar nuevo estado en la pila
-                    state_stack.append(next_state)
 
-                    simulated_game_state = next_state
-                    print("Llego a nuevo estado rock push")
-            
+                    sig = self._state_signature(next_state)
+                    if sig not in visited_states:
+                        visited_states.add(sig)
+                        state_stack.append(simulated_game_state)
+                        simulated_game_state = next_state
+                        print("Llego a nuevo estado rock push")
                 case "go_spike":
                     next_state: GameState = simulated_game_state.clone()
                     next_state.game_state += 1
 
                     r, c = simulated_action.coordinates
                     cell = next_state.grid[r][c]
-
-                    # Activar spike: cambiar tipo y propiedades
                     if cell and cell.cell_type == "spike":
                         cell.cell_type = "spike-up"
                         cell.weight = 100000
 
-                    # Actualizar posición del jugador
                     next_state.player_pos = simulated_action.coordinates
-
-                    # Añadir acción al historial
                     next_state.action_history.append(simulated_action)
-
-                    # Actualizar objetos en el grid, si tienes esta función para actualizar estados
                     next_state.check_objects_in_grid()
 
-                    # Guardar nuevo estado en la pila
-                    state_stack.append(next_state)
-
-                    simulated_game_state = next_state
-                    print("Llego a nuevo estado go spike")
+                    sig = self._state_signature(next_state)
+                    if sig not in visited_states:
+                        visited_states.add(sig)
+                        state_stack.append(simulated_game_state)
+                        simulated_game_state = next_state
+                        print("Llego a nuevo estado go spike")
                 case "go_ladder":
                     next_state : GameState = simulated_game_state.clone()
                     next_state.game_state += 1
                     simulated_game_state = next_state
-                    # Añadir accion anterior
                     simulated_game_state.action_history.append(simulated_action)
-                    state_stack.append(next_state)
-                    break
+                    print("Se encontró simulacion hasta go ladder")
+                    return simulated_game_state
                 case "None":
                     if len(state_stack) > 0:
                         simulated_game_state = state_stack.pop()
                         print("Me devolvi un estado")
                     else:
                         print("No hay mas game state, no encontre la solucion")
-                        break
+                        return simulated_game_state
             simulated_action : GameAction | RockSimulation = simulated_game_state.get_next_action()
-        print("Se encontró simulacion hasta go ladder")
+        print("Limite de pasos alcanzado sin solucion")
         return simulated_game_state

@@ -1,6 +1,6 @@
 # Diamond Rush Bot
 
-[![Python 3.8+](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Status: Proof of Concept](https://img.shields.io/badge/Status-Proof%20of%20Concept-orange.svg)](#status)
 
@@ -72,7 +72,7 @@ Diamond-Rush-Bot/
 
 ## 📦 Requirements
 
-- **Python**: 3.8 or higher
+- **Python**: 3.10 or higher
 - **Operating System**: Windows/macOS/Linux
 
 ## 🚀 Installation
@@ -105,9 +105,10 @@ pip install -r requirements.txt
 **Detailed dependencies:**
 ```bash
 pip install opencv-python      # Computer vision & image processing
-pip install pytautogui         # Screen capture & input automation
-pip install scikit-image       # Advanced image processing
-pip install pyKey              # Keyboard control
+pip install numpy              # Numerical operations & image arrays
+pip install pyautogui          # Screen capture & automation
+pip install Pillow             # Image support for pyautogui screenshots
+pip install "pyKey @ git+https://github.com/gauthsvenkat/pyKey.git"  # Keyboard control (Windows SendInput)
 ```
 
 ## 💻 Usage

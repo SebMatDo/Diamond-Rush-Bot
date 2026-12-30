@@ -20,8 +20,8 @@ class GameState:
         self.game_state = game_state
         self.action_history = action_history
         self.check_objects_in_grid()
-        # Las acciones van en orden de peso
-        self.actions = ["go_ladder", "get_diamond" ,"get_key", "open_door" , "push_rock","go_spike" ]
+        # Las acciones van en orden de peso (push_rock_terrain es el ultimo recurso)
+        self.actions = ["go_ladder", "get_diamond", "get_key", "open_door", "push_rock", "go_spike", "push_rock_terrain"]
         self.alternative_stack: list[tuple[str, tuple[int, int], list]] = []  # Lista de tuplas (action_type, coordinates, path)
     
     def check_objects_in_grid(self):
@@ -169,10 +169,10 @@ class GameState:
     
     def get_rock_simulations(self) -> List[RockSimulation]:
         targets = []
-        # Encontrar falls o buttons
+        # Encontrar falls o buttons (prioritarios)
         for row in self.grid:
             for cell in row:
-                if cell is not None and (cell.cell_type == "fall" or cell.cell_type == "button"):
+                if cell is not None and cell.cell_type in ("fall", "button", "push-button", "push_button"):
                     targets.append(cell.coordinates)
         simulations = []
 
@@ -195,10 +195,83 @@ class GameState:
         
         return simulations        
 
+    def _reachable_summary(self, grid, start_pos):
+        """BFS rapido: devuelve (celdas_caminables_alcanzables, objetivos_alcanzables)."""
+        rows, cols = len(grid), len(grid[0])
+        visited = set()
+        objectives = set()
+        queue = deque([tuple(start_pos)])
+        objective_types = {"diamond", "key", "door", "ladder-open", "fall", "button", "push-button", "push_button"}
+        while queue:
+            r, c = queue.popleft()
+            if (r, c) in visited:
+                continue
+            if not (0 <= r < rows and 0 <= c < cols):
+                continue
+            cell = grid[r][c]
+            if cell is None or not cell.walkable:
+                continue
+            # Los objetivos de peso alto se registran como alcanzables pero no se cruzan
+            if cell.cell_type in objective_types:
+                objectives.add((cell.cell_type, r, c))
+                if cell.weight >= 10000:
+                    continue
+            elif cell.weight >= 10000 and (r, c) != tuple(start_pos):
+                continue
+            visited.add((r, c))
+            for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < rows and 0 <= nc < cols and (nr, nc) not in visited:
+                    queue.append((nr, nc))
+        return visited, objectives
+
+    def get_unblock_rock_simulations(self) -> List[RockSimulation]:
+        """Solo devuelve empujes de roca de 1 paso a 'terrain' que desbloquean
+        al menos un objetivo nuevo o amplian el area alcanzable."""
+        before_cells, before_objectives = self._reachable_summary(self.grid, self.player_pos)
+        rows, cols = len(self.grid), len(self.grid[0])
+        rocks = [
+            cell.coordinates
+            for row in self.grid
+            for cell in row
+            if cell is not None and cell.cell_type == "rock"
+        ]
+        simulations = []
+        for rock in rocks:
+            r, c = rock
+            for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+                nr, nc = r + dr, c + dc
+                pr, pc = r - dr, c - dc
+                if not (0 <= nr < rows and 0 <= nc < cols and 0 <= pr < rows and 0 <= pc < cols):
+                    continue
+                target_cell = self.grid[nr][nc]
+                push_from_cell = self.grid[pr][pc]
+                if target_cell is None or target_cell.cell_type != "terrain":
+                    continue
+                if push_from_cell is None or not push_from_cell.walkable:
+                    continue
+                rs = RockSimulation(
+                    grid=self.grid,
+                    player_pos=self.player_pos,
+                    rock_pos=rock,
+                    target_pos=(nr, nc),
+                )
+                if not rs.simulate():
+                    continue
+                after_cells, after_objectives = self._reachable_summary(rs.grid, rs.player_pos)
+                new_objectives = after_objectives - before_objectives
+                if new_objectives:
+                    new_area = len(after_cells - before_cells)
+                    simulations.append((-len(new_objectives), -new_area, rs))
+        simulations.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in simulations]
+
     def get_next_action(self):
         # Primero intentamos las alternativas guardadas (backtracking)
         if self.alternative_stack:
             alt_action, coords, path = self.alternative_stack.pop()
+            if alt_action in ("push_rock", "push_rock_terrain"):
+                return coords
             return GameAction(alt_action, coordinates=coords, path=path)
 
         # Si no hay alternativas, seguimos con las acciones normales
@@ -217,7 +290,16 @@ class GameState:
                         if simulations:
                             best : RockSimulation = simulations.pop(0)
                             for alt in simulations:
-                                self.alternative_stack.append(("push_rock", alt))
+                                self.alternative_stack.append(("push_rock", alt, None))
+                            return best
+
+                case "push_rock_terrain":
+                    if self.rockExist:
+                        simulations = self.get_unblock_rock_simulations()
+                        if simulations:
+                            best : RockSimulation = simulations.pop(0)
+                            for alt in simulations:
+                                self.alternative_stack.append(("push_rock_terrain", alt, None))
                             return best
 
                 case "open_door":

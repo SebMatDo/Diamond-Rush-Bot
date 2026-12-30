@@ -251,12 +251,14 @@ class DiamondRushVision:
         
         for i in range(rows):
             for j in range(cols):
-                # Calculate cell position and extract ROI
-                cell_x = int(self.game_rectangle[0] + j * self.cell_width)
-                cell_y = int(self.game_rectangle[1] + i * self.cell_height)
-                cell_w = int(self.cell_width)
-                cell_h = int(self.cell_height)
-                cell_roi = img[cell_y:cell_y + cell_h, cell_x:cell_x + cell_w]
+                # Calculate cell position and extract ROI (matching round() in create_grid)
+                cell_x = round(self.game_rectangle[0] + j * self.cell_width)
+                cell_y = round(self.game_rectangle[1] + i * self.cell_height)
+                x2 = round(self.game_rectangle[0] + (j + 1) * self.cell_width)
+                y2 = round(self.game_rectangle[1] + (i + 1) * self.cell_height)
+                cell_w = x2 - cell_x
+                cell_h = y2 - cell_y
+                cell_roi = img[cell_y:y2, cell_x:x2]
                 
                 # Check for template matches first
                 match_found = False
